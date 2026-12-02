@@ -803,19 +803,24 @@ if SCENARIO == 1:
     street_waypoints1 = [(5, 5), (35, 5), (35, 65), (95, 65), (95, 95)]
 
     env1 = Grid2D(100, 100, 1.0)
+    #Making 3x3 grid of square buildings
     for bx in [10, 40, 70]:
         for by in [10, 40, 70]:
             env1.add_structure(Cell(bx, by), 20, 20)
+            
+    drone1_pos = np.array([5.0, 65.0])
+    drone2_pos = np.array([95.0, 80.0])
 
     (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
      drone_2_trajectory, drone_2_planned_trajs) = run_scenario(
-            street_waypoints1, 8, env1, np.array([5.0, 65.0]),
-            np.array([95.0, 80.0]), 10.0, dt
+            street_waypoints1, 8, env1, drone1_pos,
+            drone2_pos, 10.0, dt
         )
     env = env1
 
 #-------Scenario 2 Setup---------#
 elif SCENARIO == 2:
+    dt = 0.1
     street_waypoints2 = [
         (6, 6), (36, 6), (36, 33), (32, 33),
         (32, 63), (64, 63), (64, 94), (94, 94)
@@ -833,17 +838,21 @@ elif SCENARIO == 2:
     ]
     for bx, by, w, h in blocks2:
         env2.add_structure(Cell(bx, by), w, h)
+        
+    drone1_pos = np.array([6.0, 94.0])
+    drone2_pos = np.array([94.0, 6.0])
 
     (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
      drone_2_trajectory, drone_2_planned_trajs) = run_scenario(
-            street_waypoints1, 8, env1, np.array([6.0, 94.0]),
-            np.array([94.0, 6.0]), 10.0, dt
+            street_waypoints2, 8, env2, drone1_pos,
+            drone2_pos, 10.0, dt
         )
     env = env2
     
 
 #-------Scenario 3 Setup---------#
 elif SCENARIO == 3:
+    dt = 0.1
     street_waypoints3 = [
         (6, 6), (6, 50), (37, 50), (37, 63),
         (63, 63), (63, 37), (94, 37), (94, 94), (50, 94)
@@ -858,11 +867,14 @@ elif SCENARIO == 3:
     ]
     for bx, by, w, h in blocks3:
         env3.add_structure(Cell(bx, by), w, h)
+        
+    drone1_pos = np.array([50.0, 6.0])
+    drone2_pos = np.array([6.0, 94.0])
 
     (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
      drone_2_trajectory, drone_2_planned_trajs) = run_scenario(
-            street_waypoints1, 8, env1, np.array([50.0, 6.0]),
-            np.array([6.0, 94.0]), 10.0, dt
+            street_waypoints3, 8, env3, drone1_pos,
+            drone2_pos, 10.0, dt
         )
     env = env3
     
@@ -959,4 +971,22 @@ def animate(frame):
             drone_1_trail, planned_path_line_1)
 
 ani = FuncAnimation(fig, animate, frames=len(trajectory), interval=50, blit=True)
+plt.show()
+
+#-------Analysis-------#
+pos_error = []
+for i in range(len(trajectory)):
+    pos_diff = trajectory[i] - est_trajectory[i]
+    pos_error.append(np.linalg.norm(pos_diff))
+pos_error = np.array(pos_error)
+
+
+steps = np.arange(len(trajectory))
+plt.plot(steps, pos_error, color="red", label="Error")
+plt.xlabel("Steps")
+plt.ylabel("Position difference")
+plt.title("Absolute Position Error")
+plt.legend()
+plt.ylim(0, 50)
+
 plt.show()
