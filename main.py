@@ -3,6 +3,12 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 import heapq
 
+#TODO
+#Add second drone to sim and coordinate with first
+#Add more maps and paths to test with (probably 3 maps)
+#Plot LOS percentage and position error for one drone and two drones
+#format everything nicer, probably multiple files and more comments
+
 class Cell:
     """A single cell in the occupancy grid map.
 
@@ -539,6 +545,7 @@ class EKF:
         predicted = np.array([r, theta])
         
         y = z - predicted
+        y[1] = (y[1] + np.pi) % (2 * np.pi) - np.pi
         
         H = np.zeros((2, 4))
         H[0, 0] = dx / r
@@ -551,20 +558,302 @@ class EKF:
         
         self.x = self.x + K @ y
         self.P = (np.eye(4) - K @ H) @ self.P
+        
+class Drone:
+    def __init__(self, pos, speed):
+        self.pos = pos
+        self.speed= speed
+        self.sigma_r = 0.5                  # meters
+        self.sigma_theta = np.deg2rad(2.0)
+        self.rng = np.random.default_rng(42)
+        self.trajectory = None
+        self.planned_trajectories = None
 
-def simulate_sensor(drone_pos, target_pos, sigma_r, sigma_theta, rng):
-    """Generates noisy [range, bearing] measurement from drone to true target."""
-    dx = target_pos[0] - drone_pos[0]
-    dy = target_pos[1] - drone_pos[1]
-    true_r = np.hypot(dx, dy)
-    true_theta = np.arctan2(dy, dx)
+    def simulate_sensor(self, target_pos):
+        """Generates noisy [range, bearing] measurement from drone to true target."""
+        sigma_r = self.sigma_r
+        sigma_theta = self.sigma_theta
+        rng = self.rng
+        
+        dx = target_pos[0] - self.pos[0]
+        dy = target_pos[1] - self.pos[1]
+        true_r = np.hypot(dx, dy)
+        true_theta = np.arctan2(dy, dx)
 
-    meas_r = max(0.01, true_r + rng.normal(0.0, sigma_r))
-    meas_theta = (true_theta + rng.normal(0.0, sigma_theta) + np.pi) % (2 * np.pi) - np.pi
-    return np.array([meas_r, meas_theta])
+        meas_r = max(0.01, true_r + rng.normal(0.0, sigma_r))
+        meas_theta = (true_theta + rng.normal(0.0, sigma_theta) + np.pi) % (2 * np.pi) - np.pi
+        return np.array([meas_r, meas_theta])
+    
+    def fill_trajectory(self, replan_interval, standoff_dist, target_trajectory, env):
+        R = np.diag([self.sigma_r**2, self.sigma_theta**2])
+        dt = 0.1
+        sigma_a = 3.0  # m/s^2 (maneuver uncertainty for 90-degree street turns)
+        G = np.array([
+            [0.5 * dt**2, 0.0],
+            [0.0,         0.5 * dt**2],
+            [dt,          0.0],
+            [0.0,         dt]
+        ])
+        Q = (sigma_a**2) * (G @ G.T)
+
+        P0 = np.diag([2.0**2, 2.0**2, 5.0**2, 5.0**2])  # 2m position std, 5m/s velocity std
+        x0 = np.array([target_trajectory[0, 0], target_trajectory[0, 1], 0.0, 0.0])
+        self.ekf = EKF(Q=Q, R=R, P=P0, x=x0, dt=dt)
+        self.trajectory = []
+        self.planned_trajectories = []
+        est_trajectory = []
+        current_path = []
+        for frame in range(len(target_trajectory)):
+            true_target_pos = target_trajectory[frame]
+            self.trajectory.append(self.pos.copy())
+            
+            visible = env.has_los(Point(self.pos[0], self.pos[1]), Point(true_target_pos[0], true_target_pos[1]))
+            if frame > 0:
+                self.ekf.predict()
+            if visible:
+                z = self.simulate_sensor(true_target_pos)
+                self.ekf.update(z, self.pos)
+                
+            est_pos = self.ekf.x[:2].copy()
+            est_trajectory.append(est_pos)
+            
+            goal_x = np.clip(est_pos[0], 0.0, env.width - 1e-3)
+            goal_y = np.clip(est_pos[1], 0.0, env.height - 1e-3)
+
+            if frame % replan_interval == 0 or not current_path:
+                success, cells = env.A_star(
+                    Point(self.pos[0], self.pos[1]),
+                    Point(goal_x, goal_y)
+                )
+                if success and cells:
+                    current_path = []
+                    for c in cells:
+                        point = env.cell_to_point(c)
+                        current_path.append(np.array([point.x, point.y]))
+
+            if current_path:
+                self.planned_trajectories.append(np.array(current_path))
+            else:
+                self.planned_trajectories.append(np.empty((0, 2)))
+
+            dist_to_target = np.linalg.norm(est_pos - self.pos)
+            if current_path and dist_to_target > standoff_dist:
+                step_budget = self.speed * self.ekf.dt
+                while current_path and step_budget > 0:
+                    next_wp = current_path[0]
+                    diff = next_wp - self.pos
+                    dist = np.linalg.norm(diff)
+
+                    if dist <= step_budget:
+                        self.pos = next_wp.copy()
+                        current_path.pop(0)
+                        step_budget -= dist
+                    else:
+                        self.pos = self.pos + (diff / dist) * step_budget
+                        step_budget = 0
+
+        self.trajectory = np.array(self.trajectory)
+        est_trajectory = np.array(est_trajectory)
+        return est_trajectory
+    
+class DroneSim:
+    def __init__(self, drone1, drone2):
+        self.drone1 = drone1
+        self.drone2 = drone2
+        self.ekf = None
+        
+    def run_sim(self, target_trajectory, env, replan_interval=5, standoff_dist=10.0):
+        drone1 = self.drone1
+        drone2 = self.drone2
+        if drone2 is None:
+            R = np.diag([drone1.sigma_r**2, drone1.sigma_theta**2])
+            dt = 0.1
+            sigma_a = 3.0  # m/s^2 (maneuver uncertainty for 90-degree street turns)
+            G = np.array([
+                [0.5 * dt**2, 0.0],
+                [0.0,         0.5 * dt**2],
+                [dt,          0.0],
+                [0.0,         dt]
+            ])
+            Q = (sigma_a**2) * (G @ G.T)
+
+            P0 = np.diag([2.0**2, 2.0**2, 5.0**2, 5.0**2])  # 2m position std, 5m/s velocity std
+            x0 = np.array([target_trajectory[0, 0], target_trajectory[0, 1], 0.0, 0.0])
+            self.ekf = EKF(Q=Q, R=R, P=P0, x=x0, dt=dt)
+            drone1.trajectory = []
+            drone1.planned_trajectories = []
+            est_trajectory = []
+            current_path = []
+            for frame in range(len(target_trajectory)):
+                true_target_pos = target_trajectory[frame]
+                drone1.trajectory.append(drone1.pos.copy())
+                
+                visible = env.has_los(Point(drone1.pos[0], drone1.pos[1]), Point(true_target_pos[0], true_target_pos[1]))
+                if frame > 0:
+                    self.ekf.predict()
+                if visible:
+                    z = drone1.simulate_sensor(true_target_pos)
+                    self.ekf.update(z, drone1.pos)
+                    
+                est_pos = self.ekf.x[:2].copy()
+                est_trajectory.append(est_pos)
+                
+                goal_x = np.clip(est_pos[0], 0.0, env.width - 1e-3)
+                goal_y = np.clip(est_pos[1], 0.0, env.height - 1e-3)
+
+                if frame % replan_interval == 0 or not current_path:
+                    success, cells = env.A_star(
+                        Point(drone1.pos[0], drone1.pos[1]),
+                        Point(goal_x, goal_y)
+                    )
+                    if success and cells:
+                        current_path = []
+                        for c in cells:
+                            point = env.cell_to_point(c)
+                            current_path.append(np.array([point.x, point.y]))
+
+                if current_path:
+                    drone1.planned_trajectories.append(np.array(current_path))
+                else:
+                    drone1.planned_trajectories.append(np.empty((0, 2)))
+
+                dist_to_target = np.linalg.norm(est_pos - drone1.pos)
+                if current_path and dist_to_target > standoff_dist:
+                    step_budget = drone1.speed * self.ekf.dt
+                    while current_path and step_budget > 0:
+                        next_wp = current_path[0]
+                        diff = next_wp - drone1.pos
+                        dist = np.linalg.norm(diff)
+
+                        if dist <= step_budget:
+                            drone1.pos = next_wp.copy()
+                            current_path.pop(0)
+                            step_budget -= dist
+                        else:
+                            drone1.pos = drone1.pos + (diff / dist) * step_budget
+                            step_budget = 0
+
+            drone1.trajectory = np.array(drone1.trajectory)
+            est_trajectory = np.array(est_trajectory)
+            return est_trajectory
+        else: #both drones being used in sim
+            R = np.diag([drone1.sigma_r**2, drone1.sigma_theta**2])
+            dt = 0.1
+            sigma_a = 3.0  # m/s^2 (maneuver uncertainty for 90-degree street turns)
+            G = np.array([
+                [0.5 * dt**2, 0.0],
+                [0.0,         0.5 * dt**2],
+                [dt,          0.0],
+                [0.0,         dt]
+            ])
+            Q = (sigma_a**2) * (G @ G.T)
+
+            P0 = np.diag([2.0**2, 2.0**2, 5.0**2, 5.0**2])  # 2m position std, 5m/s velocity std
+            x0 = np.array([target_trajectory[0, 0], target_trajectory[0, 1], 0.0, 0.0])
+            self.ekf = EKF(Q=Q, R=R, P=P0, x=x0, dt=dt)
+            drone1.trajectory = []
+            drone1.planned_trajectories = []
+            drone2.trajectory = []
+            drone2.planned_trajectories = []
+            est_trajectory = []
+            current_path1 = []
+            current_path2 = []
+            for frame in range(len(target_trajectory)):
+                true_target_pos = target_trajectory[frame]
+                drone1.trajectory.append(drone1.pos.copy())
+                drone2.trajectory.append(drone2.pos.copy())
+                
+                visible1 = env.has_los(Point(drone1.pos[0], drone1.pos[1]), Point(true_target_pos[0], true_target_pos[1]))
+                visible2 = env.has_los(Point(drone2.pos[0], drone2.pos[1]), Point(true_target_pos[0], true_target_pos[1]))
+                if frame > 0:
+                    self.ekf.predict()
+                if visible1:
+                    z = drone1.simulate_sensor(true_target_pos)
+                    self.ekf.update(z, drone1.pos)
+                if visible2:
+                    z = drone2.simulate_sensor(true_target_pos)
+                    self.ekf.update(z, drone2.pos)
+                    
+                est_pos = self.ekf.x[:2].copy()
+                est_trajectory.append(est_pos)
+                
+                goal_x = np.clip(est_pos[0], 0.0, env.width - 1e-3)
+                goal_y = np.clip(est_pos[1], 0.0, env.height - 1e-3)
+
+                if frame % replan_interval == 0 or not current_path1:
+                    success1, cells1 = env.A_star(
+                        Point(drone1.pos[0], drone1.pos[1]),
+                        Point(goal_x, goal_y)
+                    )
+                    if success1 and cells1:
+                        current_path1 = []
+                        for c in cells1:
+                            point = env.cell_to_point(c)
+                            current_path1.append(np.array([point.x, point.y]))
+
+                if current_path1:
+                    drone1.planned_trajectories.append(np.array(current_path1))
+                else:
+                    drone1.planned_trajectories.append(np.empty((0, 2)))
+                    
+                if frame % replan_interval == 0 or not current_path2:
+                    success2, cells2 = env.A_star(
+                        Point(drone2.pos[0], drone2.pos[1]),
+                        Point(goal_x, goal_y)
+                    )
+                    if success2 and cells2:
+                        current_path2 = []
+                        for c in cells2:
+                            point = env.cell_to_point(c)
+                            current_path2.append(np.array([point.x, point.y]))
+
+                if current_path2:
+                    drone2.planned_trajectories.append(np.array(current_path2))
+                else:
+                    drone2.planned_trajectories.append(np.empty((0, 2)))
+
+                dist_to_target = np.linalg.norm(est_pos - drone1.pos)
+                if current_path1 and dist_to_target > standoff_dist:
+                    step_budget = drone1.speed * self.ekf.dt
+                    while current_path1 and step_budget > 0:
+                        next_wp = current_path1[0]
+                        diff = next_wp - drone1.pos
+                        dist = np.linalg.norm(diff)
+
+                        if dist <= step_budget:
+                            drone1.pos = next_wp.copy()
+                            current_path1.pop(0)
+                            step_budget -= dist
+                        else:
+                            drone1.pos = drone1.pos + (diff / dist) * step_budget
+                            step_budget = 0
+                            
+                dist_to_target = np.linalg.norm(est_pos - drone2.pos)
+                if current_path2 and dist_to_target > standoff_dist:
+                    step_budget = drone2.speed * self.ekf.dt
+                    while current_path2 and step_budget > 0:
+                        next_wp = current_path2[0]
+                        diff = next_wp - drone2.pos
+                        dist = np.linalg.norm(diff)
+
+                        if dist <= step_budget:
+                            drone2.pos = next_wp.copy()
+                            current_path2.pop(0)
+                            step_budget -= dist
+                        else:
+                            drone2.pos = drone2.pos + (diff / dist) * step_budget
+                            step_budget = 0
+
+            drone1.trajectory = np.array(drone1.trajectory)
+            drone2.trajectory = np.array(drone2.trajectory)
+            est_trajectory = np.array(est_trajectory)
+            return est_trajectory
+            
+        
+        
+#----------Setup!!!--------#
 
 dt = 0.1
-rng = np.random.default_rng(42)
 street_waypoints = [(5, 5), (35, 5), (35, 65), (95, 65), (95, 95)]
 target = Target(street_waypoints, speed=8.0, dt=dt)
 trajectory = target.simulate_target()
@@ -574,89 +863,20 @@ for bx in [10, 40, 70]:
     for by in [10, 40, 70]:
         env.add_structure(Cell(bx, by), 20, 20)
         
-#Used AI to generate these parameters
-sigma_r = 0.5                  # meters
-sigma_theta = np.deg2rad(2.0)  # ~0.035 radians
 
-R = np.diag([sigma_r**2, sigma_theta**2])
+drone1 = Drone(np.array([5.0, 65.0]), 10.0)
+drone2 = Drone(np.array([95.0, 5.0]), 10.0)
+sim = DroneSim(drone1, drone2)
+replan_interval = 5
+standoff_dist = 10.0
 
-dt = 0.1
-sigma_a = 3.0  # m/s^2 (maneuver uncertainty for 90-degree street turns)
+est_trajectory = sim.run_sim(trajectory, env, replan_interval, standoff_dist)
+drone_1_trajectory = drone1.trajectory
+drone_1_planned_trajs = drone1.planned_trajectories
+drone_2_trajectory = drone2.trajectory
+drone_2_planned_trajs = drone2.planned_trajectories
 
-G = np.array([
-    [0.5 * dt**2, 0.0],
-    [0.0,         0.5 * dt**2],
-    [dt,          0.0],
-    [0.0,         dt]
-])
-Q = (sigma_a**2) * (G @ G.T)
-
-P0 = np.diag([2.0**2, 2.0**2, 5.0**2, 5.0**2])  # 2m position std, 5m/s velocity std
-x0 = np.array([trajectory[0, 0], trajectory[0, 1], 0.0, 0.0])
-ekf = EKF(Q=Q, R=R, P=P0, x=x0, dt=dt)
-
-# --- 1. Pre-simulate Drone Tracking ---
-drone_pos = np.array([5.0, 65.0])
-drone_speed = 10.0
-replan_interval = 5       # Re-run A* every 5 frames
-standoff_dist = 5.0       # Stop closing in once within 5 meters of the target
-
-drone_trajectory = []
-drone_paths_history = []
-current_path = []
-est_trajectory = []
-
-for frame in range(len(trajectory)):
-    true_target_pos = trajectory[frame]
-    drone_trajectory.append(drone_pos.copy())
-    
-    visible = env.has_los(Point(drone_pos[0], drone_pos[1]), Point(true_target_pos[0], true_target_pos[1]))
-    if frame > 0:
-        ekf.predict()
-    if visible:
-        z = simulate_sensor(drone_pos, true_target_pos, sigma_r, sigma_theta, rng)
-        ekf.update(z, drone_pos)
-        
-    est_pos = ekf.x[:2].copy()
-    est_trajectory.append(est_pos)
-    
-    goal_x = np.clip(est_pos[0], 0.0, env.width - 1e-3)
-    goal_y = np.clip(est_pos[1], 0.0, env.height - 1e-3)
-
-    if frame % replan_interval == 0 or not current_path:
-        success, cells = env.A_star(
-            Point(drone_pos[0], drone_pos[1]),
-            Point(goal_x, goal_y)
-        )
-        if success and cells:
-            current_path = []
-            for c in cells:
-                point = env.cell_to_point(c)
-                current_path.append(np.array([point.x, point.y]))
-
-    if current_path:
-        drone_paths_history.append(np.array(current_path))
-    else:
-        drone_paths_history.append(np.empty((0, 2)))
-
-    dist_to_target = np.linalg.norm(est_pos - drone_pos)
-    if current_path and dist_to_target > standoff_dist:
-        step_budget = drone_speed * dt
-        while current_path and step_budget > 0:
-            next_wp = current_path[0]
-            diff = next_wp - drone_pos
-            dist = np.linalg.norm(diff)
-
-            if dist <= step_budget:
-                drone_pos = next_wp.copy()
-                current_path.pop(0)
-                step_budget -= dist
-            else:
-                drone_pos = drone_pos + (diff / dist) * step_budget
-                step_budget = 0
-
-drone_trajectory = np.array(drone_trajectory)
-est_trajectory = np.array(est_trajectory)
+#-------Plotting!!!--------#
 
 fig, ax = plt.subplots()
 
@@ -668,10 +888,15 @@ ax.set_ylabel("Y (meters)")
 target_dot, = ax.plot([], [], 'ro', markersize=8, label='Target')
 target_trail, = ax.plot([], [], 'r--', alpha=0.5)
 los1, = ax.plot([], [], color='blue')
+los2, = ax.plot([], [], color='blue')
 
-drone_dot, = ax.plot([], [], 'o', color='orange', markersize=8, label='Drone 1')
-drone_trail, = ax.plot([], [], color='orange', linestyle='--', alpha=0.5)
-planned_path_line, = ax.plot([], [], color='cyan', linestyle=':', linewidth=1.5, label='A* Path')
+drone_1_dot, = ax.plot([], [], 'o', color='orange', markersize=8, label='Drone 1')
+drone_1_trail, = ax.plot([], [], color='orange', linestyle='--', alpha=0.5)
+planned_path_line_1, = ax.plot([], [], color='cyan', linestyle=':', linewidth=1.5, label='A* Path 1')
+
+drone_2_dot, = ax.plot([], [], 'o', color='purple', markersize=8, label='Drone 2')
+drone_2_trail, = ax.plot([], [], color='purple', linestyle='--', alpha=0.5)
+planned_path_line_2, = ax.plot([], [], color='forestgreen', linestyle=':', linewidth=1.5, label='A* Path 2')
 
 est_dot, = ax.plot([], [], 'mo', markersize=7, label='EKF Estimate')
 est_trail, = ax.plot([], [], 'm-', alpha=0.7, linewidth=1.2)
@@ -680,10 +905,14 @@ ax.legend()
 def animate(frame):
     x_tar, y_tar = trajectory[frame]
     x_est, y_est = est_trajectory[frame]
-    x_drone_1, y_drone_1 = drone_trajectory[frame]
+    x_drone_1, y_drone_1 = drone_1_trajectory[frame]
+    x_drone_2, y_drone_2 = drone_2_trajectory[frame]
 
-    x_los = np.array([x_drone_1, x_tar])
-    y_los = np.array([y_drone_1, y_tar])
+    x_los_1 = np.array([x_drone_1, x_tar])
+    y_los_1 = np.array([y_drone_1, y_tar])
+    
+    x_los_2 = np.array([x_drone_2, x_tar])
+    y_los_2 = np.array([y_drone_2, y_tar])
 
     target_dot.set_data([x_tar], [y_tar])
     target_trail.set_data(trajectory[:frame+1, 0], trajectory[:frame+1, 1])
@@ -691,25 +920,46 @@ def animate(frame):
     est_dot.set_data([x_est], [y_est])
     est_trail.set_data(est_trajectory[:frame + 1, 0], est_trajectory[:frame + 1, 1])
 
-    drone_dot.set_data([x_drone_1], [y_drone_1])
-    drone_trail.set_data(drone_trajectory[:frame+1, 0], drone_trajectory[:frame+1, 1])
+    drone_1_dot.set_data([x_drone_1], [y_drone_1])
+    drone_1_trail.set_data(drone_1_trajectory[:frame+1, 0], drone_1_trajectory[:frame+1, 1])
+    
+    drone_2_dot.set_data([x_drone_2], [y_drone_2])
+    drone_2_trail.set_data(drone_2_trajectory[:frame+1, 0], drone_2_trajectory[:frame+1, 1])
 
-    path_pts = drone_paths_history[frame]
-    if len(path_pts) > 0:
-        planned_path_line.set_data(path_pts[:, 0], path_pts[:, 1])
+    path_pts_1 = drone_1_planned_trajs[frame]
+    if len(path_pts_1) > 0:
+        planned_path_line_1.set_data(path_pts_1[:, 0], path_pts_1[:, 1])
     else:
-        planned_path_line.set_data([], [])
+        planned_path_line_1.set_data([], [])
+        
+    path_pts_2 = drone_2_planned_trajs[frame]
+    if len(path_pts_2) > 0:
+        planned_path_line_2.set_data(path_pts_2[:, 0], path_pts_2[:, 1])
+    else:
+        planned_path_line_2.set_data([], [])
 
-    visible = env.has_los(Point(x_drone_1, y_drone_1), Point(x_tar, y_tar))
-    los1.set_data(x_los, y_los)
-    if visible:
+    visible1 = env.has_los(Point(x_drone_1, y_drone_1), Point(x_tar, y_tar))
+    los1.set_data(x_los_1, y_los_1)
+    if visible1:
         los1.set_color('green')
-    elif visible == False:
+    elif visible1 == False:
         los1.set_color('red')
     else:
         los1.set_data([], [])
+        
+    visible2 = env.has_los(Point(x_drone_2, y_drone_2), Point(x_tar, y_tar))
+    los2.set_data(x_los_2, y_los_2)
+    if visible2:
+        los2.set_color('green')
+    elif visible2 == False:
+        los2.set_color('red')
+    else:
+        los2.set_data([], [])
 
-    return los1, target_dot, target_trail, est_dot, est_trail, drone_dot, drone_trail, planned_path_line
+    return (los1, los2, target_dot, target_trail,
+            est_dot, est_trail, drone_1_dot,
+            drone_1_trail, planned_path_line_1,
+            drone_2_dot, drone_2_trail, planned_path_line_2)
 
 ani = FuncAnimation(fig, animate, frames=len(trajectory), interval=50, blit=True)
 plt.show()
