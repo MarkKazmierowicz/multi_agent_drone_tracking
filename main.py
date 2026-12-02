@@ -139,8 +139,7 @@ class Grid2D:
 
         self.N = self.width * self.height
 
-        # Initially all the logodds values are zero.
-        # A logodds value of zero corresponds to an occupancy probability of 0.5.
+        
         self.data = [0.0] * self.N
 
     def to_numpy(self):
@@ -164,7 +163,6 @@ class Grid2D:
         Returns:
             idx: (int) Index in the data array for the cell
         """
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
         return cell.row * self.width + cell.col
 
     def from_index(self, idx):
@@ -176,7 +174,6 @@ class Grid2D:
         Returns:
             cell: (Cell) Cell corresponding to the index.
         """
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
         row = idx // self.width
         col = idx % self.width
         return self.get_row_col(row, col)
@@ -191,39 +188,29 @@ class Grid2D:
         Returns:
             val: (float) Value in the data array for idx
         """
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
         return self.data[idx]
 
     def get_cell(self, cell):
         """Return the cell value corresponding to the input index."""
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
-        # Hint: Use the `to_index` and `get` methods.
         idx = self.to_index(cell)
         return self.get(idx)
 
     def get_row_col(self, row, col):
         """Return the cell value corresponding to the row and col."""
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
-        # Hint: Use the `get_cell` method and the `Cell` constructor.
         cell = Cell(row, col)
         return self.get_cell(cell)
 
     def set(self, idx, value):
         """Set the cell to value corresponding to the input idx."""
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
         self.data[idx] = value
 
     def set_cell(self, cell, value):
         """Set the cell to value corresponding to the input cell."""
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
-        # Hint: Use `to_index` and `set` methods.
         idx = self.to_index(cell)
         self.set(idx, value)
 
     def set_row_col(self, row, col, value):
         """Set the cell to value corresponding to the input row and col."""
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
-        # Hint: Use the `set_cell` method and the `Cell` constructor.
         cell = Cell(row, col)
         self.set_cell(cell, value)
 
@@ -236,13 +223,10 @@ class Grid2D:
         Returns:
             point: (Point) Lower-left corner in 2D space.
         """
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
         return Point(self.resolution * cell.col, self.resolution * cell.row)
 
     def cell_to_point_row_col(self, row, col):
         """Get the point for the lower-left corner of the cell represented by input row and col."""
-        # TODO: Assignment 2, Problem 1.1 (test_data_structure)
-        # Hint: Use the `cell_to_point` function and the `Cell` constructor.
         return(self.cell_to_point(Cell(row, col)))
 
     def point_to_cell(self, point):
@@ -254,12 +238,10 @@ class Grid2D:
         Returns:
             cell: (Cell) Cell in the grid corresponding to the query point.
         """
-        # TODO: Assignment 2, Problem 1.1 (test_traversal)
         return Cell(int(point.y / self.resolution), int(point.x / self.resolution))
 
     def inQ(self, cell):
         """Is the cell inside this grid? Return True if yes, False otherwise."""
-        # TODO: Assignment 2, Problem 1.1 (test_traversal)
         return (0 <= cell.row and cell.row < self.height
                 and 0 <= cell.col and cell.col < self.width)
         
@@ -584,85 +566,13 @@ class Drone:
         meas_theta = (true_theta + rng.normal(0.0, sigma_theta) + np.pi) % (2 * np.pi) - np.pi
         return np.array([meas_r, meas_theta])
     
-    def fill_trajectory(self, replan_interval, standoff_dist, target_trajectory, env):
-        R = np.diag([self.sigma_r**2, self.sigma_theta**2])
-        dt = 0.1
-        sigma_a = 3.0  # m/s^2 (maneuver uncertainty for 90-degree street turns)
-        G = np.array([
-            [0.5 * dt**2, 0.0],
-            [0.0,         0.5 * dt**2],
-            [dt,          0.0],
-            [0.0,         dt]
-        ])
-        Q = (sigma_a**2) * (G @ G.T)
-
-        P0 = np.diag([2.0**2, 2.0**2, 5.0**2, 5.0**2])  # 2m position std, 5m/s velocity std
-        x0 = np.array([target_trajectory[0, 0], target_trajectory[0, 1], 0.0, 0.0])
-        self.ekf = EKF(Q=Q, R=R, P=P0, x=x0, dt=dt)
-        self.trajectory = []
-        self.planned_trajectories = []
-        est_trajectory = []
-        current_path = []
-        for frame in range(len(target_trajectory)):
-            true_target_pos = target_trajectory[frame]
-            self.trajectory.append(self.pos.copy())
-            
-            visible = env.has_los(Point(self.pos[0], self.pos[1]), Point(true_target_pos[0], true_target_pos[1]))
-            if frame > 0:
-                self.ekf.predict()
-            if visible:
-                z = self.simulate_sensor(true_target_pos)
-                self.ekf.update(z, self.pos)
-                
-            est_pos = self.ekf.x[:2].copy()
-            est_trajectory.append(est_pos)
-            
-            goal_x = np.clip(est_pos[0], 0.0, env.width - 1e-3)
-            goal_y = np.clip(est_pos[1], 0.0, env.height - 1e-3)
-
-            if frame % replan_interval == 0 or not current_path:
-                success, cells = env.A_star(
-                    Point(self.pos[0], self.pos[1]),
-                    Point(goal_x, goal_y)
-                )
-                if success and cells:
-                    current_path = []
-                    for c in cells:
-                        point = env.cell_to_point(c)
-                        current_path.append(np.array([point.x, point.y]))
-
-            if current_path:
-                self.planned_trajectories.append(np.array(current_path))
-            else:
-                self.planned_trajectories.append(np.empty((0, 2)))
-
-            dist_to_target = np.linalg.norm(est_pos - self.pos)
-            if current_path and dist_to_target > standoff_dist:
-                step_budget = self.speed * self.ekf.dt
-                while current_path and step_budget > 0:
-                    next_wp = current_path[0]
-                    diff = next_wp - self.pos
-                    dist = np.linalg.norm(diff)
-
-                    if dist <= step_budget:
-                        self.pos = next_wp.copy()
-                        current_path.pop(0)
-                        step_budget -= dist
-                    else:
-                        self.pos = self.pos + (diff / dist) * step_budget
-                        step_budget = 0
-
-        self.trajectory = np.array(self.trajectory)
-        est_trajectory = np.array(est_trajectory)
-        return est_trajectory
-    
 class DroneSim:
     def __init__(self, drone1, drone2):
         self.drone1 = drone1
         self.drone2 = drone2
         self.ekf = None
         
-    def run_sim(self, target_trajectory, env, replan_interval=5, standoff_dist=10.0):
+    def run_sim(self, target_trajectory, env, replan_interval=5, standoff_dist=5.0):
         drone1 = self.drone1
         drone2 = self.drone2
         if drone2 is None:
@@ -777,13 +687,13 @@ class DroneSim:
                 est_pos = self.ekf.x[:2].copy()
                 est_trajectory.append(est_pos)
                 
-                goal_x = np.clip(est_pos[0], 0.0, env.width - 1e-3)
-                goal_y = np.clip(est_pos[1], 0.0, env.height - 1e-3)
+                goal_x1 = np.clip(est_pos[0], 0.0, env.width - 1e-3)
+                goal_y1 = np.clip(est_pos[1], 0.0, env.height - 1e-3)
 
                 if frame % replan_interval == 0 or not current_path1:
                     success1, cells1 = env.A_star(
                         Point(drone1.pos[0], drone1.pos[1]),
-                        Point(goal_x, goal_y)
+                        Point(goal_x1, goal_y1)
                     )
                     if success1 and cells1:
                         current_path1 = []
@@ -796,10 +706,18 @@ class DroneSim:
                 else:
                     drone1.planned_trajectories.append(np.empty((0, 2)))
                     
+                angle_drone1 = np.arctan2(drone1.pos[1] - est_pos[1], drone1.pos[0] - est_pos[0])
+
+                flank_offset = np.pi / 2  # 90 degrees separation around the target
+                angle_drone2 = angle_drone1 + flank_offset
+
+                goal_x2 = np.clip(est_pos[0] + standoff_dist * np.cos(angle_drone2), 0.0, env.width - 1e-3)
+                goal_y2 = np.clip(est_pos[1] + standoff_dist * np.sin(angle_drone2), 0.0, env.height - 1e-3)
+                    
                 if frame % replan_interval == 0 or not current_path2:
                     success2, cells2 = env.A_star(
                         Point(drone2.pos[0], drone2.pos[1]),
-                        Point(goal_x, goal_y)
+                        Point(goal_x2, goal_y2)
                     )
                     if success2 and cells2:
                         current_path2 = []
@@ -849,32 +767,105 @@ class DroneSim:
             est_trajectory = np.array(est_trajectory)
             return est_trajectory
             
-        
-        
-#----------Setup!!!--------#
 
-dt = 0.1
-street_waypoints = [(5, 5), (35, 5), (35, 65), (95, 65), (95, 95)]
-target = Target(street_waypoints, speed=8.0, dt=dt)
-trajectory = target.simulate_target()
+def run_scenario(target_waypoints, target_speed, env,
+                 drone1_pos, drone2_pos, drone_speed, dt=0.1):
+    target = Target(target_waypoints, target_speed, dt)
+    trajectory = target.simulate_target()
+    
+    drone1 = Drone(drone1_pos, drone_speed)
+    if not drone2_pos is None:
+        drone2 = Drone(drone2_pos, drone_speed)
+    else:
+        drone2 = None
+    sim = DroneSim(drone1, drone2)
+    replan_interval = 5
+    standoff_dist = 5.0
+    est_trajectory = sim.run_sim(trajectory, env, replan_interval, standoff_dist)
+    drone_1_trajectory = drone1.trajectory
+    drone_1_planned_trajs = drone1.planned_trajectories
+    if not drone2 is None:
+        drone_2_trajectory = drone2.trajectory
+        drone_2_planned_trajs = drone2.planned_trajectories
+    else:
+        drone_2_trajectory = []
+        drone_2_planned_trajs = []
+    
+    return (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
+            drone_2_trajectory, drone_2_planned_trajs)
 
-env = Grid2D(100, 100, 1.0)
-for bx in [10, 40, 70]:
-    for by in [10, 40, 70]:
-        env.add_structure(Cell(bx, by), 20, 20)
-        
 
-drone1 = Drone(np.array([5.0, 65.0]), 10.0)
-drone2 = Drone(np.array([95.0, 5.0]), 10.0)
-sim = DroneSim(drone1, drone2)
-replan_interval = 5
-standoff_dist = 10.0
+SCENARIO = 1
+#-------Scenario 1 Setup---------#
 
-est_trajectory = sim.run_sim(trajectory, env, replan_interval, standoff_dist)
-drone_1_trajectory = drone1.trajectory
-drone_1_planned_trajs = drone1.planned_trajectories
-drone_2_trajectory = drone2.trajectory
-drone_2_planned_trajs = drone2.planned_trajectories
+if SCENARIO == 1:
+    dt = 0.1
+    street_waypoints1 = [(5, 5), (35, 5), (35, 65), (95, 65), (95, 95)]
+
+    env1 = Grid2D(100, 100, 1.0)
+    for bx in [10, 40, 70]:
+        for by in [10, 40, 70]:
+            env1.add_structure(Cell(bx, by), 20, 20)
+
+    (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
+     drone_2_trajectory, drone_2_planned_trajs) = run_scenario(
+            street_waypoints1, 8, env1, np.array([5.0, 65.0]),
+            np.array([95.0, 80.0]), 10.0, dt
+        )
+    env = env1
+
+#-------Scenario 2 Setup---------#
+elif SCENARIO == 2:
+    street_waypoints2 = [
+        (6, 6), (36, 6), (36, 33), (32, 33),
+        (32, 63), (64, 63), (64, 94), (94, 94)
+    ]
+
+    env2 = Grid2D(100, 100, 1.0)
+    # Staggered city blocks: (x, y, width, height)
+    blocks2 = [
+        # Bottom row
+        (12, 12, 20, 16), (40, 12, 20, 16), (68, 12, 20, 16),
+        # Middle row (offset corridors)
+        (12, 38, 16, 20), (36, 38, 28, 20), (72, 38, 16, 20),
+        # Top row
+        (12, 68, 24, 20), (44, 68, 16, 20), (68, 68, 20, 20),
+    ]
+    for bx, by, w, h in blocks2:
+        env2.add_structure(Cell(bx, by), w, h)
+
+    (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
+     drone_2_trajectory, drone_2_planned_trajs) = run_scenario(
+            street_waypoints1, 8, env1, np.array([6.0, 94.0]),
+            np.array([94.0, 6.0]), 10.0, dt
+        )
+    env = env2
+    
+
+#-------Scenario 3 Setup---------#
+elif SCENARIO == 3:
+    street_waypoints3 = [
+        (6, 6), (6, 50), (37, 50), (37, 63),
+        (63, 63), (63, 37), (94, 37), (94, 94), (50, 94)
+    ]
+
+    env3 = Grid2D(100, 100, 1.0)
+    # Four corner districts + one central monument
+    blocks3 = [
+        (12, 12, 20, 20), (68, 12, 20, 20),
+        (12, 68, 20, 20), (68, 68, 20, 20),
+        (42, 42, 16, 16),  # Central obstacle
+    ]
+    for bx, by, w, h in blocks3:
+        env3.add_structure(Cell(bx, by), w, h)
+
+    (trajectory, est_trajectory, drone_1_trajectory, drone_1_planned_trajs,
+     drone_2_trajectory, drone_2_planned_trajs) = run_scenario(
+            street_waypoints1, 8, env1, np.array([50.0, 6.0]),
+            np.array([6.0, 94.0]), 10.0, dt
+        )
+    env = env3
+    
 
 #-------Plotting!!!--------#
 
@@ -894,9 +885,10 @@ drone_1_dot, = ax.plot([], [], 'o', color='orange', markersize=8, label='Drone 1
 drone_1_trail, = ax.plot([], [], color='orange', linestyle='--', alpha=0.5)
 planned_path_line_1, = ax.plot([], [], color='cyan', linestyle=':', linewidth=1.5, label='A* Path 1')
 
-drone_2_dot, = ax.plot([], [], 'o', color='purple', markersize=8, label='Drone 2')
-drone_2_trail, = ax.plot([], [], color='purple', linestyle='--', alpha=0.5)
-planned_path_line_2, = ax.plot([], [], color='forestgreen', linestyle=':', linewidth=1.5, label='A* Path 2')
+if len(drone_2_trajectory) > 0:
+    drone_2_dot, = ax.plot([], [], 'o', color='purple', markersize=8, label='Drone 2')
+    drone_2_trail, = ax.plot([], [], color='purple', linestyle='--', alpha=0.5)
+    planned_path_line_2, = ax.plot([], [], color='forestgreen', linestyle=':', linewidth=1.5, label='A* Path 2')
 
 est_dot, = ax.plot([], [], 'mo', markersize=7, label='EKF Estimate')
 est_trail, = ax.plot([], [], 'm-', alpha=0.7, linewidth=1.2)
@@ -906,14 +898,10 @@ def animate(frame):
     x_tar, y_tar = trajectory[frame]
     x_est, y_est = est_trajectory[frame]
     x_drone_1, y_drone_1 = drone_1_trajectory[frame]
-    x_drone_2, y_drone_2 = drone_2_trajectory[frame]
 
     x_los_1 = np.array([x_drone_1, x_tar])
     y_los_1 = np.array([y_drone_1, y_tar])
     
-    x_los_2 = np.array([x_drone_2, x_tar])
-    y_los_2 = np.array([y_drone_2, y_tar])
-
     target_dot.set_data([x_tar], [y_tar])
     target_trail.set_data(trajectory[:frame+1, 0], trajectory[:frame+1, 1])
     
@@ -923,20 +911,12 @@ def animate(frame):
     drone_1_dot.set_data([x_drone_1], [y_drone_1])
     drone_1_trail.set_data(drone_1_trajectory[:frame+1, 0], drone_1_trajectory[:frame+1, 1])
     
-    drone_2_dot.set_data([x_drone_2], [y_drone_2])
-    drone_2_trail.set_data(drone_2_trajectory[:frame+1, 0], drone_2_trajectory[:frame+1, 1])
 
     path_pts_1 = drone_1_planned_trajs[frame]
     if len(path_pts_1) > 0:
         planned_path_line_1.set_data(path_pts_1[:, 0], path_pts_1[:, 1])
     else:
         planned_path_line_1.set_data([], [])
-        
-    path_pts_2 = drone_2_planned_trajs[frame]
-    if len(path_pts_2) > 0:
-        planned_path_line_2.set_data(path_pts_2[:, 0], path_pts_2[:, 1])
-    else:
-        planned_path_line_2.set_data([], [])
 
     visible1 = env.has_los(Point(x_drone_1, y_drone_1), Point(x_tar, y_tar))
     los1.set_data(x_los_1, y_los_1)
@@ -947,19 +927,36 @@ def animate(frame):
     else:
         los1.set_data([], [])
         
-    visible2 = env.has_los(Point(x_drone_2, y_drone_2), Point(x_tar, y_tar))
-    los2.set_data(x_los_2, y_los_2)
-    if visible2:
-        los2.set_color('green')
-    elif visible2 == False:
-        los2.set_color('red')
-    else:
-        los2.set_data([], [])
+    if len(drone_2_trajectory) > 0:
+        x_drone_2, y_drone_2 = drone_2_trajectory[frame]
+        x_los_2 = np.array([x_drone_2, x_tar])
+        y_los_2 = np.array([y_drone_2, y_tar])
+        
+        drone_2_dot.set_data([x_drone_2], [y_drone_2])
+        drone_2_trail.set_data(drone_2_trajectory[:frame+1, 0], drone_2_trajectory[:frame+1, 1])
+        
+        path_pts_2 = drone_2_planned_trajs[frame]
+        if len(path_pts_2) > 0:
+            planned_path_line_2.set_data(path_pts_2[:, 0], path_pts_2[:, 1])
+        else:
+            planned_path_line_2.set_data([], [])
+            
+        visible2 = env.has_los(Point(x_drone_2, y_drone_2), Point(x_tar, y_tar))
+        los2.set_data(x_los_2, y_los_2)
+        if visible2:
+            los2.set_color('green')
+        elif visible2 == False:
+            los2.set_color('red')
+        else:
+            los2.set_data([], [])
+        return (los1, los2, target_dot, target_trail,
+                est_dot, est_trail, drone_1_dot,
+                drone_1_trail, planned_path_line_1,
+                drone_2_dot, drone_2_trail, planned_path_line_2)
 
-    return (los1, los2, target_dot, target_trail,
+    return (los1, target_dot, target_trail,
             est_dot, est_trail, drone_1_dot,
-            drone_1_trail, planned_path_line_1,
-            drone_2_dot, drone_2_trail, planned_path_line_2)
+            drone_1_trail, planned_path_line_1)
 
 ani = FuncAnimation(fig, animate, frames=len(trajectory), interval=50, blit=True)
 plt.show()
