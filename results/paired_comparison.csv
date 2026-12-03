@@ -1,0 +1,4 @@
+scenario,mean_rmse_reduction_m (1 drone - 2 drones),pct_trials_2drones_lower_rmse,mean_visibility_gain_pct_points,pct_trials_2drones_higher_visibility,lost_track_pct_1drone,lost_track_pct_2drones
+Scenario 1: 3x3 block grid,11.049,100.0,20.05,86.0,86.0,58.0
+Scenario 2: staggered blocks,7.741,100.0,36.78,100.0,34.0,0.0
+Scenario 3: corner districts,0.563,100.0,8.47,100.0,0.0,0.0

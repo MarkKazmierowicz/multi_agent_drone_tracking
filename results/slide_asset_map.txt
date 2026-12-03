@@ -1,0 +1,23 @@
+SLIDE -> FILE(S)
+ 1  Title                  figures/title_still.png
+ 2  Motivation             figures/motivation_schematic.png
+ 3  Planned vs built       (build in slides: text columns; no generated file)
+ 4  Assumptions            (text only)
+ 5  System architecture    figures/architecture.png
+ 6  EKF / dead reckoning   figures/ekf_uncertainty.png
+ 7  Coordination           figures/coordination_diagram.png
+ 8  Setup and scenarios    figures/scenario_maps.png, figures/lost_track_definition.png
+ 9  Demonstrations         videos/scenario_{1,2,3}_side_by_side.mp4 (or .gif),
+                           figures/scenario_{1,2,3}_key_moment.png (callout stills)
+10  Metrics                figures/summary_table.png (or summary.md / summary.csv),
+                           figures/error_vs_time_s{1,2,3}.png,
+                           figures/inter_drone_distance_hist.png, figures/rmse_bars.png
+10b Inter-drone (new)     figures/inter_drone_summary_table.png (or inter_drone_summary.md),
+                           figures/inter_drone_distance_vs_time.png,
+                           figures/inter_drone_closest_approach.png
+11  Hypothesis vs results  figures/visibility_bars.png, figures/lost_track_bars.png,
+                           figures/longest_outage_bars.png, figures/metrics_overview.png,
+                           paired_comparison.csv
+12  Limitations            (text only)
+13  References             (text only)
+Raw data: trials.csv (one row per trial).

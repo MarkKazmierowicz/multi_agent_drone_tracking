@@ -58,7 +58,7 @@ def run_scenario(target_waypoints, target_speed, env,
             drone_2_trajectory, drone_2_planned_trajs)
 
 
-SCENARIO = 1
+SCENARIO = 3
 #-------Scenario 1 Setup---------#
 
 if SCENARIO == 1:
